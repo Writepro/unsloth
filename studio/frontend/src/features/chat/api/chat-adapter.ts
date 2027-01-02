@@ -507,6 +507,7 @@ import {
 import {
   failureLabelFor,
   rememberedMissNote,
+  isSavedVariant,
   sameVariant,
   withRememberedMiss,
 } from "../utils/auto-load-remembered";
@@ -3199,6 +3200,7 @@ type AutoLoadCandidate = {
   ggufVariant: string | null;
   maxSeqLength: number;
   successLabel: string;
+  legacyQuant?: string;
   label?: string;
   strataConfig?: PerModelConfig;
 };
@@ -3871,6 +3873,7 @@ async function resolveAutoLoadCandidate(
     : downloaded;
   for (const variant of ordered) {
     const candidate = build(variant.quant);
+    if (variant.legacy_quant) candidate.legacyQuant = variant.legacy_quant;
     if (!isSkipped(candidate)) return candidate;
   }
   return null;
@@ -4819,7 +4822,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       const isRemembered = remembered.has(source);
       const matchesVariant = (entry: AutoLoadCandidate): boolean =>
         (entry.ggufVariant === null && entry.kind === "gguf" && !source.listVariants) ||
-        sameVariant(entry.ggufVariant, wantedVariant);
+        isSavedVariant(entry, wantedVariant);
       const isTried = (entry: AutoLoadCandidate): boolean =>
         (exactVariant && !matchesVariant(entry)) ||
         skippedAutoLoadCandidates.has(
@@ -5084,8 +5087,9 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       };
     }
   } catch {
-    options?.abortSignal?.throwIfAborted();
+    // The server can finish loading after the send was stopped.
     toast.dismiss(toastId);
+    options?.abortSignal?.throwIfAborted();
     hadNonTrustFailure = true;
     return {
       loaded: false,
@@ -6415,7 +6419,11 @@ export function createOpenAIStreamAdapter(
         uncapped: !isExternalRequest && compactingLlamaCppChat(runtime),
       });
       const replayReasoning = !isExternalRequest || (
-        providerSupportsPreserveThinking(externalProvider?.providerType) &&
+        providerSupportsPreserveThinking(
+          externalProvider?.providerType,
+          externalSelection?.modelId,
+          externalProvider,
+        ) &&
         runtime.preserveThinking
       ) || providerModelReplaysReasoning(
         externalProvider?.providerType,
@@ -7646,15 +7654,16 @@ export function createOpenAIStreamAdapter(
         reasoningEffortDefault,
       );
       const externalReasoningFields: ReasoningRequestFields =
-        externalProvider?.providerType === "custom" &&
-        externalProvider.apiType !== "responses"
-          ? customReasoningRequestFields(
-              externalProvider.reasoningConfig,
-              externalReasoningEnabled,
-              selectedExternalEffort,
-            )
-          : externalReasoningCaps.supportsReasoning
-            ? externalReasoningCaps.reasoningStyle === "reasoning_effort"
+        !externalReasoningCaps.supportsReasoning
+          ? {}
+          : externalProvider?.providerType === "custom" &&
+              externalProvider.apiType !== "responses"
+            ? customReasoningRequestFields(
+                externalProvider.reasoningConfig,
+                externalReasoningEnabled,
+                selectedExternalEffort,
+              )
+            : externalReasoningCaps.reasoningStyle === "reasoning_effort"
               ? externalReasoningEnabled
                 ? { reasoning_effort: selectedExternalEffort }
                 : externalReasoningCaps.supportsReasoningOff
@@ -7664,8 +7673,7 @@ export function createOpenAIStreamAdapter(
                   thinking: {
                     type: externalReasoningEnabled ? "enabled" : "disabled",
                   },
-                }
-            : {};
+                };
       const localReasoningFields: ReasoningRequestFields = supportsReasoning
         ? reasoningStyle === "enable_thinking_effort"
           ?
@@ -8063,7 +8071,11 @@ export function createOpenAIStreamAdapter(
               ...studioToolHistoryRequestFieldsAfterReplay(
                 survivingMessages as unknown as ToolHistoryMessage[],
               ),
-              ...(providerSupportsPreserveThinking(externalProvider?.providerType)
+              ...(providerSupportsPreserveThinking(
+                externalProvider?.providerType,
+                externalSelection.modelId,
+                externalProvider,
+              )
                 ? { preserve_thinking: runtime.preserveThinking }
                 : {}),
               ...(externalProvider?.providerType === REMOTE_UNSLOTH_PROVIDER_TYPE

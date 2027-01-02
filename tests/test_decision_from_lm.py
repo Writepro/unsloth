@@ -149,8 +149,11 @@ def test_default_head_config_scales_with_the_backbone():
 def _qwen3_5_runs_here():
     import importlib.util
 
+    import transformers
     from real_accelerator import has_real_cuda
 
+    if not hasattr(transformers, "Qwen3_5ForConditionalGeneration"):
+        return False
     # transformers uses CUDA-only causal_conv1d for Qwen3.5's conv whenever it imports.
     return has_real_cuda() or importlib.util.find_spec("causal_conv1d") is None
 
@@ -163,7 +166,7 @@ def _qwen3_5_runs_here():
             TINY_QWEN3_5,
             marks = pytest.mark.skipif(
                 not _qwen3_5_runs_here(),
-                reason = "causal_conv1d is installed but there is no CUDA device",
+                reason = "no Qwen3.5 in this transformers, or causal_conv1d without a CUDA device",
             ),
         ),
     ],
@@ -420,7 +423,8 @@ def _typed_decision_rows(n):
 
 
 @pytest.mark.skipif(
-    not _qwen3_5_runs_here(), reason = "causal_conv1d is installed but there is no CUDA device"
+    not _qwen3_5_runs_here(),
+    reason = "no Qwen3.5 in this transformers, or causal_conv1d without a CUDA device",
 )
 def test_the_decision_notebook_runs_unchanged_on_a_plain_qwen3_5(tmp_path, monkeypatch):
     # The call sequence of unslothai/notebooks#380, with no decision_head argument.
@@ -677,8 +681,14 @@ def test_a_language_lora_trains_on_and_keeps_its_base(revision, tmp_path, monkey
 
     row = _rows(1)[0]
     reloaded, processor = _load_with_fast_model(monkeypatch, tmp_path / "decision")
-    # The head is saved in bfloat16.
-    model.head.to(torch.bfloat16).float()
+    # Matrices are saved in bfloat16, 0-d scales in float32; match reloaded's CPU device.
+    model.cpu()
+    with torch.no_grad():
+        for p in model.head.parameters():
+            if p.ndim:
+                p.copy_(p.to(torch.bfloat16))
+    saved_head = dict(reloaded.head.named_parameters())
+    assert all(torch.equal(p, saved_head[n]) for n, p in model.head.named_parameters())
     want = FastDecisionModel.predict(model, processor, row["state"], row["questions"])
     got = FastDecisionModel.predict(reloaded, processor, row["state"], row["questions"])
     assert got == want
